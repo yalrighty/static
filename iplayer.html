@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>get_iplayer / rclone command builder</title>
+<style>
+:root{color-scheme:dark;--bg:#11151b;--surface:#1b222c;--line:#303b49;--text:#eef2f7;--muted:#aab5c3;--accent:#72b7f2}
+*{box-sizing:border-box}body{margin:0;padding:28px 18px;background:var(--bg);color:var(--text);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{width:min(720px,100%);margin:0 auto}h1{font-size:1.35rem;font-weight:650;margin:0 0 22px}
+.top{display:flex;align-items:center;gap:10px;margin-bottom:18px}.top input{width:18px;height:18px;accent-color:var(--accent)}.top label{font-weight:600;cursor:pointer}
+.field{margin-bottom:15px}label{display:block;margin-bottom:6px;color:var(--muted);font-size:.9rem}
+input[type=text],input[type=number]{width:100%;padding:10px 11px;border:1px solid var(--line);border-radius:6px;background:#0d1218;color:var(--text);font:inherit}
+input:focus{outline:2px solid var(--accent);outline-offset:1px}
+.row{display:grid;grid-template-columns:1fr 2fr auto;gap:10px;align-items:end;padding:10px 0;border-bottom:1px solid var(--line)}.row:first-child{border-top:1px solid var(--line)}.row .field{margin:0}
+button{border:0;border-radius:6px;padding:9px 13px;font:600 14px system-ui,sans-serif;cursor:pointer}
+.add,.copy{background:var(--accent);color:#081522}.remove{background:#3b2930;color:#ffdce3}.generate,.next-season{background:#344253;color:var(--text)}
+.actions{display:flex;flex-wrap:wrap;gap:9px;margin:14px 0 18px}
+textarea{display:block;width:100%;min-height:250px;resize:vertical;padding:13px;border:1px solid var(--line);border-radius:7px;background:#090e14;color:#dce9f7;font:13px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
+#status{min-height:1.4em;margin-top:8px;color:var(--muted);font-size:.88rem}.hidden{display:none!important}
+@media(max-width:540px){.row{grid-template-columns:1fr}.row button{justify-self:start}}
+</style>
+</head>
+<body>
+<main>
+<h1>get_iplayer / rclone command builder</h1>
+<div class="top"><input id="isTv" type="checkbox" checked><label for="isTv">TV show (uncheck for movie)</label></div>
+<div class="field"><label for="title" id="titleLabel">Show name</label><input id="title" type="text" value="" autocomplete="off" spellcheck="false"></div>
+<div id="tvFields">
+  <div class="field"><label for="season">Season number</label><input id="season" type="number" min="0" step="1" value=""></div>
+  <div id="episodes"></div>
+  <div class="actions"><button class="add" id="addEpisode" type="button">+ Add episode</button><button class="next-season" id="nextSeason" type="button">Next season</button></div>
+</div>
+<div id="movieFields" class="hidden"><div class="field"><label for="moviePid">get_iplayer PID</label><input id="moviePid" type="text" placeholder="Enter get_iplayer PID" spellcheck="false"></div></div>
+<div class="actions"><button class="generate" id="generate" type="button">Generate command</button></div>
+<label for="output">Generated Bash command</label><textarea id="output" readonly spellcheck="false" placeholder="Generated command appears here..."></textarea>
+<div class="actions"><button class="copy" id="copy" type="button">Copy command</button></div>
+<div id="status" aria-live="polite"></div>
+</main>
+<script>
+(() => {
+const $=id=>document.getElementById(id), episodes=$('episodes'), output=$('output'), status=$('status');
+const q=value=>"'"+value.replace(/'/g,"'\\''")+"'", pad2=value=>String(value).padStart(2,'0');
+function addEpisode(number='',pid=''){
+ const row=document.createElement('div');row.className='row';
+ const n=document.createElement('div');n.className='field';
+ const nl=document.createElement('label');nl.textContent='Episode number';
+ const ni=document.createElement('input');ni.className='episode-number';ni.type='number';ni.min='0';ni.step='1';ni.placeholder='Enter episode number';ni.value=number;n.append(nl,ni);
+ const p=document.createElement('div');p.className='field';
+ const pl=document.createElement('label');pl.textContent='get_iplayer PID';
+ const pi=document.createElement('input');pi.className='episode-pid';pi.type='text';pi.placeholder='Enter get_iplayer PID';pi.value=pid;pi.spellcheck=false;p.append(pl,pi);
+ const remove=document.createElement('button');remove.type='button';remove.className='remove';remove.textContent='Remove';remove.addEventListener('click',()=>row.remove());
+ row.append(n,p,remove);episodes.append(row);
+}
+function updateMode(){
+ const tv=$('isTv').checked;$('tvFields').classList.toggle('hidden',!tv);$('movieFields').classList.toggle('hidden',tv);
+ $('titleLabel').textContent=tv?'Show name':'Movie name';output.value='';status.textContent='';
+}
+function generateTv(title){
+ const seasonText=$('season').value.trim(),season=Number(seasonText);
+ if(!seasonText||!Number.isInteger(season)||season<0)throw Error('Enter a valid season number.');
+ const rows=[...episodes.querySelectorAll('.row')];if(!rows.length)throw Error('Add at least one episode.');
+ const entries=rows.map((row,index)=>({episode:row.querySelector('.episode-number').value.trim(),pid:row.querySelector('.episode-pid').value.trim(),row:index+1}));
+ const used=new Set();
+ entries.forEach(e=>{
+  if(!e.episode||!Number.isInteger(Number(e.episode))||Number(e.episode)<0)throw Error(`Enter an episode number in row ${e.row}.`);
+  if(!/^[A-Za-z0-9_-]+$/.test(e.pid))throw Error(`Enter a valid PID in row ${e.row}.`);
+  if(used.has(Number(e.episode)))throw Error(`Episode ${e.episode} is listed more than once.`);used.add(Number(e.episode));
+ });
+ const localShow=`/media/transmission/downloads/TV/${title}`,localSeason=`${localShow}/Season ${season}`,remoteSeason=`tgcrypt:TV/${title}/Season ${season}`;
+ const commands=[`mkdir -p ${q(localSeason)}`,`cd ${q(localSeason)}`];
+ entries.forEach(e=>{
+  const filename=`S${pad2(season)}E${pad2(Number(e.episode))}.mp4`,staging=`${localSeason}/.getiplayer-${filename.slice(0,-4)}`;
+  commands.push(
+   `mkdir -p ${q(staging)}`,
+   `get_iplayer -o ${q(staging)} --pid=${e.pid}`,
+   `files=( ${q(staging)}/*.mp4 )`,
+   `[ "\${#files[@]}" -eq 1 ]`,
+   `mv -- "\${files[0]}" ${q(`${localSeason}/${filename}`)}`,
+   `rm -rf -- ${q(staging)}`
+  );
+ });
+ commands.push(
+  `rclone copy --transfers 20 --progress ${q(localSeason)} ${q(remoteSeason)}`,
+  `rm -rf -- ${q(localShow)}`,
+  'exit'
+ );
+ return commands.join(' && \\\n  ');
+}
+function generateMovie(title){
+ const pid=$('moviePid').value.trim();if(!/^[A-Za-z0-9_-]+$/.test(pid))throw Error('Enter a valid movie PID.');
+ const localMovie=`/media/transmission/downloads/Movies/${title}`,staging=`${localMovie}/.getiplayer-download`,finalFile=`${localMovie}/${title}.mp4`;
+ return [`mkdir -p ${q(localMovie)}`,`mkdir -p ${q(staging)}`,`get_iplayer -o ${q(staging)} --pid=${pid}`,`files=( ${q(staging)}/*.mp4 )`,`[ "\${#files[@]}" -eq 1 ]`,`mv -- "\${files[0]}" ${q(finalFile)}`,`rclone copy --progress ${q(finalFile)} 'tgcrypt:Movies'`,`rm -rf -- ${q(localMovie)}`,'exit'].join(' && \\\n  ');
+}
+$('isTv').addEventListener('change',updateMode);$('addEpisode').addEventListener('click',()=>addEpisode());
+$('nextSeason').addEventListener('click',()=>{
+ const seasonInput=$('season'),current=seasonInput.value.trim();
+ if(!current||!Number.isInteger(Number(current))||Number(current)<0){status.textContent='Enter a valid season number first.';return;}
+ seasonInput.value=String(Number(current)+1);episodes.innerHTML='';addEpisode();output.value='';status.textContent='Ready for the next season. Episode numbers and PIDs have been cleared.';
+});
+$('generate').addEventListener('click',()=>{
+ try{const title=$('title').value.trim();if(!title)throw Error('Enter a show or movie name.');
+ if(title.includes('/')||title==='.'||title==='..')throw Error('The title cannot contain a slash or be . or ..');
+ output.value=$('isTv').checked?generateTv(title):generateMovie(title);
+ status.textContent='Command generated. Run it in Bash on the machine with get_iplayer and rclone configured.';
+ }catch(error){output.value='';status.textContent=error.message;}
+});
+$('copy').addEventListener('click',async()=>{
+ if(!output.value){status.textContent='Generate a command first.';return;}
+ try{await navigator.clipboard.writeText(output.value);status.textContent='Command copied to clipboard.';}
+ catch{output.focus();output.select();status.textContent='Clipboard access was blocked; the command is selected for manual copying.';}
+});
+addEpisode();
+})();
+</script>
+</body>
+</html>
